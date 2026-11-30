@@ -44,6 +44,9 @@
             ? ['chart_variant' => \Spiggle\VisualDashboards\Support\ChartVariantCatalog::normalize($visualType, $editChartVariant)]
             : []),
     ];
+    $chartSql = trim((string) (data_get($previewPayload, 'sql') ?: data_get($previewPayload, 'chart.sql', '')));
+    $chartWarnings = data_get($previewPayload, 'warnings', data_get($previewPayload, 'chart.warnings', []));
+    $chartWarnings = is_array($chartWarnings) ? $chartWarnings : [];
 @endphp
 
 <div class="vd-panel-preview" wire:key="vd-preview-shell-{{ $selectedVisualId }}">
@@ -55,7 +58,7 @@
     @if ($previewPayload === null)
         <div class="vd-panel-preview-empty">
             @if (! $this->hasValidDataSourceSelection())
-                <p>Select fields for this chart type to preview data.</p>
+                <p>Choose the required fields, including the X-axis when the chart has one.</p>
             @else
                 <p>No rows match the current filters. Adjust filters or choose a different source.</p>
             @endif
@@ -77,3 +80,13 @@
         ])
     @endif
 </div>
+
+@if ($chartSql !== '' || $chartWarnings !== [])
+    <div class="vd-preview-query">
+        @include('visual-dashboards::livewire.partials.visual-query-preview', [
+            'sql' => $chartSql,
+            'warnings' => $chartWarnings,
+            'heading' => 'Query',
+        ])
+    </div>
+@endif

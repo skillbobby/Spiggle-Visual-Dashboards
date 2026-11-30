@@ -186,6 +186,20 @@
 
 
 
+                    <p
+
+                        class="vd-chart-warning"
+
+                        x-show="(item.payload?.warnings || []).length && ! isUnconfigured(item)"
+
+                        x-cloak
+
+                        x-text="(item.payload?.warnings || []).join(' ')"
+
+                    ></p>
+
+
+
                     <div
 
                         class="dashlet-stat-card"

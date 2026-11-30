@@ -4,8 +4,6 @@
         columns: @js($columns),
         cellHeight: @js($cellHeight),
         saveDebounceMs: @js($saveDebounceMs),
-        items: @js($items),
-        selectedVisualId: @js($selectedVisualId),
     })"
     x-on:visual-dashboard-refresh.window="refreshFromServer()"
 >
@@ -32,7 +30,7 @@
 
     @include('visual-dashboards::livewire.partials.dashboard-filters')
 
-    @if ($items === [])
+    @if (! $canvasHasItems)
         <div class="vd-canvas-empty">
             <div class="vd-canvas-empty-icon" aria-hidden="true">📊</div>
             <h3 class="vd-canvas-empty-title">Canvas is empty</h3>
@@ -47,6 +45,9 @@
             'saveDebounceMs' => $saveDebounceMs,
             'selectedVisualId' => $selectedVisualId,
         ])
+        @if ($bootGrid)
+            <script type="application/json" data-vd-initial-items>@json($items)</script>
+        @endif
     @endif
 
     {{-- Chart gallery slide-over --}}
@@ -95,7 +96,7 @@
             <header class="vd-slideover-header">
                 <div>
                     <h3>Configure chart</h3>
-                    <p>Pick a type, bind fields from your data, and watch the preview update.</p>
+                    <p>Pick a source, then map the chart fields.</p>
                 </div>
                 <button type="button" class="vd-icon-btn" wire:click="closePanel" aria-label="Close">&times;</button>
             </header>

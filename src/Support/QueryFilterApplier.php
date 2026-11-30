@@ -56,6 +56,7 @@ class QueryFilterApplier
         $operator = (string) ($condition['operator'] ?? 'equals');
         $value = $condition['value'] ?? null;
         $column = self::resolveColumn($field, $table);
+        $operator = self::normalizeOperator($operator);
 
         match ($operator) {
             'not_equals' => self::whereNotEqualsInsensitive($query, $column, $value),
@@ -74,6 +75,27 @@ class QueryFilterApplier
             'is_not_null' => $query->whereNotNull($column),
             'on_date' => $query->whereDate($column, (string) $value),
             default => self::whereEqualsInsensitive($query, $column, $value),
+        };
+    }
+
+    /**
+     * Convert friendly comparison operators into SQL operators the grammar understands.
+     *
+     * Laravel's grammar only ships the symbols, so "gte" would otherwise be silently
+     * turned into "=" by the invalid-operator fallback.
+     *
+     * @return string
+     */
+    protected static function normalizeOperator(string $operator): string
+    {
+        return match (strtolower(trim($operator))) {
+            'gte', '>=', 'ge' => '>=',
+            'lte', '<=', 'le' => '<=',
+            'gt', '>' => '>',
+            'lt', '<' => '<',
+            'not_equals', 'ne' => '!=',
+            'contains' => 'like',
+            default => trim($operator),
         };
     }
 
@@ -118,7 +140,7 @@ class QueryFilterApplier
     public static function rowMatches(array $row, array $condition): bool
     {
         $field = (string) ($condition['field'] ?? '');
-        $operator = (string) ($condition['operator'] ?? 'equals');
+        $operator = self::normalizeOperator((string) ($condition['operator'] ?? 'equals'));
         $value = $condition['value'] ?? null;
         $actual = data_get($row, $field);
 

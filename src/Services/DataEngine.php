@@ -6,12 +6,14 @@ use Spiggle\VisualDashboards\Contracts\DataSource;
 use Spiggle\VisualDashboards\DataSources\DatabaseTableDataSource;
 use Spiggle\VisualDashboards\DataSources\FileCsvDataSource;
 use Spiggle\VisualDashboards\DataSources\LiveApiDataSource;
+use Spiggle\VisualDashboards\Support\CalculatedFields;
 use Spiggle\VisualDashboards\Support\FeatureCatalog;
 use Spiggle\VisualDashboards\Support\KpiCardPresenter;
 use Spiggle\VisualDashboards\Support\ModelRelationshipIntrospector;
 use Spiggle\VisualDashboards\Support\QueryAggregator;
 use Spiggle\VisualDashboards\Support\QueryConfig;
 use Spiggle\VisualDashboards\Support\RadialBarPresenter;
+use Spiggle\VisualDashboards\Support\SqlDatasetQuery;
 use Spiggle\VisualDashboards\Support\ValueFormatter;
 use Spiggle\VisualDashboards\Support\VirtualMeasures;
 use Spiggle\VisualDashboards\Support\VisualQueryBuilder;
@@ -52,6 +54,12 @@ class DataEngine
 
         if ($class !== null) {
             return app(DatabaseTableDataSource::class)->forModel($class);
+        }
+
+        $table = (string) ($config['table_name'] ?? '');
+
+        if ($table !== '' && preg_match('/^[A-Za-z_][A-Za-z0-9_]*$/', $table) === 1) {
+            return app(DatabaseTableDataSource::class)->forTable($table);
         }
 
         return $this->resolve((string) ($config['data_source'] ?: 'sample_metrics'));
@@ -107,9 +115,19 @@ class DataEngine
      */
     public function previewFromConfig(array $config, int $limit = 25): array
     {
-        $rows = $this->filteredRowsFromConfig($config, $limit);
+        $normalized = QueryConfig::normalize($config);
 
-        return QueryAggregator::apply($rows, $config);
+        if (QueryAggregator::shouldAggregate($normalized)) {
+            $compiled = app(SqlDatasetQuery::class)->aggregate($normalized, $limit);
+
+            if ($compiled['handled']) {
+                return CalculatedFields::apply($compiled['rows'], $normalized['calculated_fields'] ?? []);
+            }
+        }
+
+        $rows = $this->filteredRowsFromConfig($normalized, min($limit, 200));
+
+        return QueryAggregator::apply($rows, $normalized);
     }
 
     /**
@@ -136,7 +154,13 @@ class DataEngine
      */
     public function filteredRowCountFromConfig(array $config, int $limit = 500): int
     {
-        return count($this->filteredRowsFromConfig($config, $limit));
+        $count = app(SqlDatasetQuery::class)->countMatching($config);
+
+        if ($count !== null) {
+            return $count;
+        }
+
+        return count($this->filteredRowsFromConfig($config, min($limit, 200)));
     }
 
     /**
@@ -173,9 +197,33 @@ class DataEngine
                 return $source->chartPayload($type, $normalized);
             }
 
-            $rows = $this->previewFromConfig($normalized, $limit);
+            $compiled = app(SqlDatasetQuery::class)->aggregate($normalized);
 
-            return $this->chartFromRows($type, $rows, $normalized);
+            if ($compiled['handled']) {
+                $presented = $this->presentChartRows(
+                    CalculatedFields::apply($compiled['rows'], $normalized['calculated_fields'] ?? []),
+                    $normalized
+                );
+
+                $chart = $this->chartFromRows($type, $presented['rows'], $normalized);
+                $chart['sql'] = $compiled['sql'];
+                $chart['warnings'] = array_values(array_unique(array_merge(
+                    $compiled['warnings'],
+                    $presented['warnings']
+                )));
+
+                return $chart;
+            }
+
+            $rows = $this->previewFromConfig($normalized, min($limit, 200));
+            $presented = $this->presentChartRows($rows, $normalized);
+            $chart = $this->chartFromRows($type, $presented['rows'], $normalized);
+            $chart['warnings'] = array_values(array_unique(array_merge(
+                ['This chart uses a short sample because the source cannot be aggregated in the database.'],
+                $presented['warnings']
+            )));
+
+            return $chart;
         }
 
         return $this->resolveFromConfig($normalized)->chartPayload($type, $normalized);
@@ -221,6 +269,8 @@ class DataEngine
                 'delta' => $chart['delta'] ?? null,
                 'up' => (bool) ($chart['up'] ?? false),
                 'badge' => $chart['badge'] ?? null,
+                'sql' => $chart['sql'] ?? null,
+                'warnings' => $chart['warnings'] ?? [],
             ], $statConfig);
         }
 
@@ -250,9 +300,13 @@ class DataEngine
             );
         }
 
+        $chart = $this->chartFromConfig($type, $config);
+
         return [
             'type' => $type,
-            'chart' => $this->chartFromConfig($type, $config),
+            'chart' => $chart,
+            'sql' => $chart['sql'] ?? null,
+            'warnings' => $chart['warnings'] ?? [],
         ];
     }
 
@@ -276,7 +330,19 @@ class DataEngine
         $tableConfig['aggregations'] = [];
         $tableConfig['group_by'] = [];
 
-        $rows = $this->filteredRowsFromConfig($tableConfig, $limit);
+        $sample = app(SqlDatasetQuery::class)->sample($tableConfig, $limit);
+
+        if ($sample['handled']) {
+            return [
+                'rows' => $sample['rows'],
+                'columns' => $sample['columns'],
+                'sql' => $sample['sql'],
+                'warnings' => $sample['warnings'],
+                'total' => $sample['total'],
+            ];
+        }
+
+        $rows = $this->filteredRowsFromConfig($tableConfig, min($limit, 50));
         $columns = is_array($tableConfig['columns'] ?? null)
             ? array_values(array_filter($tableConfig['columns']))
             : [];
@@ -286,8 +352,11 @@ class DataEngine
         }
 
         return [
-            'rows' => $rows,
-            'columns' => $columns,
+            'rows' => $this->shortenCells($rows),
+            'columns' => array_slice($columns, 0, 8),
+            'sql' => null,
+            'warnings' => ['This source is prepared in PHP, so there is no database query to show.'],
+            'total' => null,
         ];
     }
 
@@ -296,6 +365,77 @@ class DataEngine
      * @param  array<string, mixed>  $config
      * @return array<string, mixed>
      */
+    /**
+     * Keep chart payloads small enough for the browser.
+     *
+     * @param  array<int, array<string, mixed>>  $rows
+     * @param  array<string, mixed>  $config
+     * @return array{rows: array<int, array<string, mixed>>, warnings: list<string>}
+     */
+    protected function presentChartRows(array $rows, array $config): array
+    {
+        $length = max(12, (int) config('visual-dashboards.query.label_length', 80));
+        $cap = max(5, (int) config('visual-dashboards.query.max_categories', 40));
+        $groupBy = is_array($config['group_by'] ?? null) ? $config['group_by'] : [];
+        $keys = array_values(array_filter(array_unique(array_merge(
+            $groupBy,
+            [
+                (string) data_get($config, 'mapping.x', ''),
+                (string) data_get($config, 'mapping.series', ''),
+            ]
+        ))));
+        $warnings = [];
+        $trimmed = false;
+
+        foreach ($rows as $index => $row) {
+            foreach ($keys as $key) {
+                $value = $row[$key] ?? null;
+
+                if (! is_string($value)) {
+                    continue;
+                }
+
+                if (mb_strlen($value) > $length) {
+                    $rows[$index][$key] = mb_substr($value, 0, $length - 1).'…';
+                    $trimmed = true;
+                }
+            }
+        }
+
+        if ($trimmed) {
+            $warnings[] = 'Labels longer than '.$length.' characters were shortened.';
+        }
+
+        if ($groupBy !== [] && count($rows) > $cap) {
+            $rows = array_slice($rows, 0, $cap);
+            $warnings[] = 'Showing '.$cap.' points so the chart stays responsive. Filter the data to narrow it.';
+        }
+
+        return [
+            'rows' => $rows,
+            'warnings' => $warnings,
+        ];
+    }
+
+    /**
+     * @param  array<int, array<string, mixed>>  $rows
+     * @return array<int, array<string, mixed>>
+     */
+    protected function shortenCells(array $rows): array
+    {
+        $length = max(12, (int) config('visual-dashboards.query.label_length', 80));
+
+        return array_map(function (array $row) use ($length): array {
+            foreach ($row as $key => $value) {
+                if (is_string($value) && mb_strlen($value) > $length) {
+                    $row[$key] = mb_substr($value, 0, $length - 1).'…';
+                }
+            }
+
+            return $row;
+        }, $rows);
+    }
+
     protected function chartFromRows(string $type, array $rows, array $config): array
     {
         $mapping = is_array($config['mapping'] ?? null) ? $config['mapping'] : [];

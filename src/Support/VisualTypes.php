@@ -290,6 +290,10 @@ class VisualTypes
                 ],
                 'aggregation' => $aggregation('How to summarize', 'How slice sizes are calculated from matching rows.'),
                 'gauge_thresholds' => false,
+                // Optional enhancement: expose a share-of-total option and an Other bucket.
+                'share_of_total' => true,
+                'other_bucket' => true,
+                'other_bucket_cap' => 40,
             ],
             'line' => [
                 'type' => $type,
@@ -297,7 +301,7 @@ class VisualTypes
                 'icon' => $icon,
                 'intro' => 'Plot a value along an ordered axis — usually a date.',
                 'slots' => [
-                    $dimension('X-axis / dimension', 'Date or ordered field plotted left to right.', optional: true),
+                    $dimension('X-axis', 'Date or category plotted left to right. Required.', required: true),
                     $measure('Y-axis / measure', 'Numeric values plotted vertically, or Row count.'),
                     $breakdown('Series / group by', 'Optional. Draw a separate line for each value (for example by action).'),
                 ],
@@ -310,7 +314,7 @@ class VisualTypes
                 'icon' => $icon,
                 'intro' => 'Stack values over time. Each color is a category in the stack.',
                 'slots' => [
-                    $dimension('X-axis', 'Date or ordered field along the horizontal axis.', optional: true),
+                    $dimension('X-axis', 'Date or category along the horizontal axis. Required.', required: true),
                     $measure('Stacked value', 'Numeric values stacked vertically, or Row count.'),
                     $breakdown('Stack by', 'Field that defines each colored stack segment.', required: true),
                 ],
@@ -346,8 +350,8 @@ class VisualTypes
                 'icon' => $icon,
                 'intro' => 'Choose the value to plot and how to group it.',
                 'slots' => [
-                    $measure('Value', 'Primary numeric or categorical field.'),
-                    $dimension('Group by', 'Optional field to group results.', optional: true),
+                    $dimension('X-axis', 'Category or date for each point. Required.', required: true),
+                    $measure('Value', 'Numeric field, or Row count.'),
                 ],
                 'aggregation' => $aggregation(),
                 'gauge_thresholds' => false,

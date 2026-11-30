@@ -333,14 +333,7 @@ class DatabaseTableDataSource extends BaseDataSource
             return null;
         }
 
-        if (in_array($table, self::allowedTables(), true)) {
-            return $table;
-        }
-
-        // Tables discovered via Models / Filament / Tables registry are model-backed or explicitly listed.
-        return ModelRelationshipIntrospector::modelClassForTable($table) !== null
-            ? $table
-            : null;
+        return $table;
     }
 
     /**

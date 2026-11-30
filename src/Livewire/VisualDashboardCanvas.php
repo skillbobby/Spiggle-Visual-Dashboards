@@ -27,6 +27,7 @@ use Spiggle\VisualDashboards\Support\FieldValueFormatter;
 use Spiggle\VisualDashboards\Support\GroupByDimension;
 use Spiggle\VisualDashboards\Support\KpiCardCatalog;
 use Spiggle\VisualDashboards\Support\KpiPeriod;
+use Spiggle\VisualDashboards\Support\SqlDatasetQuery;
 use Spiggle\VisualDashboards\Support\ValueFormatter;
 use Spiggle\VisualDashboards\Support\VirtualMeasures;
 use Spiggle\VisualDashboards\Support\VisualQueryBuilder;
@@ -36,7 +37,9 @@ use Throwable;
 class VisualDashboardCanvas extends Component implements HasActions, HasSchemas
 {
     use InteractsWithActions;
-    use InteractsWithDashboardFilters;
+    use InteractsWithDashboardFilters {
+        persistDashboardFilters as protected storeDashboardFilters;
+    }
     use InteractsWithSchemas;
 
     public int $dashboardId;
@@ -139,6 +142,10 @@ class VisualDashboardCanvas extends Component implements HasActions, HasSchemas
 
     public string $editAggregation = 'COUNT';
 
+    public bool $editShareOfTotal = false;
+
+    public bool $editOtherBucket = false;
+
     public string $editTimeGrain = 'day';
 
     public string $editDataStep = 'source';
@@ -160,6 +167,10 @@ class VisualDashboardCanvas extends Component implements HasActions, HasSchemas
     public array $editTableColumns = [];
 
     public bool $editOverridesOpen = false;
+
+    public bool $editIncludeRowsOpen = false;
+
+    public bool $editSampleRowsOpen = false;
 
     /**
      * @var array<int, array<string, string>>
@@ -210,6 +221,25 @@ class VisualDashboardCanvas extends Component implements HasActions, HasSchemas
      */
     public ?array $cachedPreviewPayload = null;
 
+    /**
+     * Row sample and the SQL that produced it. Shown before a chart is mapped.
+     *
+     * @var array<string, mixed>|null
+     */
+    public ?array $cachedDatasetPreview = null;
+
+    /**
+     * After the first render, field edits must not rebuild every dashlet.
+     */
+    public bool $gridReady = false;
+
+    public bool $canvasHasItems = false;
+
+    /**
+     * @var array<int, array<string, mixed>>|null
+     */
+    protected ?array $pendingGridItems = null;
+
     public function mount(int $dashboardId): void
     {
         $dashboard = CustomDashboard::query()->findOrFail($dashboardId);
@@ -221,7 +251,9 @@ class VisualDashboardCanvas extends Component implements HasActions, HasSchemas
 
         $this->dashboardId = $dashboardId;
         $this->initializeDashboardFilters();
-        $this->refreshLayout();
+        $this->pendingGridItems = $this->refreshLayout();
+        $this->canvasHasItems = $this->pendingGridItems !== [];
+        $this->gridReady = true;
     }
 
     public function openGallery(): void
@@ -270,6 +302,7 @@ class VisualDashboardCanvas extends Component implements HasActions, HasSchemas
 
         $this->galleryOpen = false;
         $this->panelNotice = '';
+        $this->canvasHasItems = true;
         $this->selectVisual($visual->getKey(), 'datasource');
         $this->refreshLayout();
         $this->dispatch('visual-dashboard-refresh');
@@ -334,6 +367,8 @@ class VisualDashboardCanvas extends Component implements HasActions, HasSchemas
         }
 
         $this->editAggregation = strtoupper((string) (data_get($config, 'aggregations.0.fn') ?: 'COUNT'));
+        $this->editShareOfTotal = (bool) data_get($config, 'visual.share_of_total', false);
+        $this->editOtherBucket = (bool) data_get($config, 'visual.other_bucket', false);
         $this->editTimeGrain = $this->timeGrainFromConfig($config);
         $this->editPeriodGrains = $this->periodGrainsFromConfig($config);
         $query = VisualQueryBuilder::normalize($config);
@@ -357,6 +392,7 @@ class VisualDashboardCanvas extends Component implements HasActions, HasSchemas
             $this->closePanel();
         }
 
+        $this->canvasHasItems = $this->dashboard()->dashlets()->exists();
         $this->refreshLayout();
         $this->dispatch('visual-dashboard-refresh');
     }
@@ -397,6 +433,7 @@ class VisualDashboardCanvas extends Component implements HasActions, HasSchemas
         $this->panelNotice = '';
         $this->cachedTransformPreviewRowCount = null;
         $this->cachedPreviewPayload = null;
+        $this->cachedDatasetPreview = null;
     }
 
     public function setPanelTab(string $tab): void
@@ -790,6 +827,20 @@ class VisualDashboardCanvas extends Component implements HasActions, HasSchemas
         if ($this->editTransforms === []) {
             $this->editTransforms = [['type' => 'filter', 'field' => '', 'operator' => 'equals', 'value' => '']];
         }
+    }
+
+    public function updatedFilterValues(): void
+    {
+        $this->dispatch('visual-dashboard-refresh');
+    }
+
+    /**
+     * @param  list<array{id: string, label: string, control: string, fields: list<string>}>  $filters
+     */
+    protected function persistDashboardFilters(array $filters): void
+    {
+        $this->storeDashboardFilters($filters);
+        $this->dispatch('visual-dashboard-refresh');
     }
 
     public function updatedEditSourceGroup(): void
@@ -1212,6 +1263,7 @@ class VisualDashboardCanvas extends Component implements HasActions, HasSchemas
             'AVG' => 'Average',
             'MIN' => 'Minimum',
             'MAX' => 'Maximum',
+            'share_of_total' => 'Share of total',
         ];
     }
 
@@ -1730,9 +1782,74 @@ class VisualDashboardCanvas extends Component implements HasActions, HasSchemas
 
     public function refreshPreviewCache(): void
     {
-        $this->cachedTransformPreviewRowCount = $this->computeTransformPreviewRowCount();
+        $this->cachedDatasetPreview = $this->computeDatasetPreview();
+        $this->cachedTransformPreviewRowCount = is_array($this->cachedDatasetPreview)
+            ? ($this->cachedDatasetPreview['total'] ?? null)
+            : null;
+
+        if ($this->cachedTransformPreviewRowCount === null && $this->editSourceKey !== '') {
+            $this->cachedTransformPreviewRowCount = $this->computeTransformPreviewRowCount();
+        }
+
         $this->cachedPreviewPayload = $this->computeLivePreviewPayload();
         $this->dispatchPreviewStyleSync(false);
+    }
+
+    /**
+     * @return array<string, mixed>|null
+     */
+    protected function computeDatasetPreview(): ?array
+    {
+        if ($this->editSourceKey === '') {
+            return null;
+        }
+
+        try {
+            $visual = $this->selectedVisual();
+
+            if (! $visual) {
+                return null;
+            }
+
+            $config = $this->buildTransformPreviewConfig($visual->normalizedConfig());
+            $sample = app(SqlDatasetQuery::class)->sample($config);
+
+            if ($sample['handled']) {
+                return $sample;
+            }
+
+            $rows = app(DataEngine::class)->filteredRowsFromConfig($config, 20);
+            $columns = $rows === [] ? [] : array_slice(array_keys($rows[0]), 0, 8);
+
+            return [
+                'handled' => true,
+                'rows' => array_map(function (array $row) use ($columns): array {
+                    $picked = [];
+
+                    foreach ($columns as $column) {
+                        $value = $row[$column] ?? null;
+                        $picked[$column] = is_string($value) && mb_strlen($value) > 80
+                            ? mb_substr($value, 0, 79).'…'
+                            : $value;
+                    }
+
+                    return $picked;
+                }, $rows),
+                'columns' => $columns,
+                'sql' => '',
+                'warnings' => ['This source is prepared in PHP, so there is no database query to show.'],
+                'total' => count($rows),
+            ];
+        } catch (Throwable) {
+            return [
+                'handled' => true,
+                'rows' => [],
+                'columns' => [],
+                'sql' => '',
+                'warnings' => ['Could not preview this source.'],
+                'total' => null,
+            ];
+        }
     }
 
     /**
@@ -1807,7 +1924,7 @@ class VisualDashboardCanvas extends Component implements HasActions, HasSchemas
 
             $config = $this->buildTransformPreviewConfig($visual->normalizedConfig());
 
-            return app(DataEngine::class)->filteredRowCountFromConfig($config, 5000);
+            return app(DataEngine::class)->filteredRowCountFromConfig($config, 200);
         } catch (Throwable) {
             return null;
         }
@@ -1833,16 +1950,93 @@ class VisualDashboardCanvas extends Component implements HasActions, HasSchemas
         $fields = $this->sourceFieldOptions();
 
         foreach ($this->relatedSourceOptions() as $relation) {
-            if (! in_array($relation['name'], $this->editRelatedJoins, true)) {
-                continue;
-            }
-
             foreach ($relation['fields'] ?? [] as $key => $label) {
-                $fields[$relation['name'].'.'.$key] = $relation['related_label'].' → '.$label;
+                $field = $relation['name'].'.'.$key;
+
+                if ($this->isHiddenFieldColumn($field)) {
+                    continue;
+                }
+
+                $fields[$field] = $relation['related_label'].' → '.$label;
             }
         }
 
         return $fields;
+    }
+
+    /**
+     * Chart fields grouped by the model they come from.
+     *
+     * @param  array<string, mixed>  $slot
+     * @return array<string, array<string, string>>
+     */
+    public function groupedFieldOptionsForSlot(array $slot): array
+    {
+        $role = (string) ($slot['role'] ?? 'measure');
+        $groups = [];
+
+        if ($role === 'measure') {
+            $groups['Summary'] = VirtualMeasures::options();
+        }
+
+        $local = [];
+
+        foreach ($this->sourceFieldOptions() as $key => $label) {
+            if ($this->isHiddenFieldColumn((string) $key)) {
+                continue;
+            }
+
+            $hint = $this->fieldTypeHint((string) $key);
+            $local[(string) $key] = $hint !== '' ? $label.' ('.$hint.')' : $label;
+        }
+
+        if ($local !== []) {
+            $groups[$this->selectedSourceFieldGroupLabel()] = $local;
+        }
+
+        foreach ($this->relatedSourceOptions() as $relation) {
+            $options = [];
+
+            foreach ($relation['fields'] ?? [] as $key => $label) {
+                $field = $relation['name'].'.'.$key;
+
+                if ($this->isHiddenFieldColumn($field)) {
+                    continue;
+                }
+
+                $hint = $this->fieldTypeHint($field);
+                $options[$field] = $hint !== '' ? $label.' ('.$hint.')' : $label;
+            }
+
+            if ($options === []) {
+                continue;
+            }
+
+            $group = (string) ($relation['related_label'] ?? $relation['name']);
+            $groups[$group] = $options;
+        }
+
+        return $groups;
+    }
+
+    protected function selectedSourceFieldGroupLabel(): string
+    {
+        $label = app(VisualDashboardDataSourceRegistry::class)->find($this->editSourceKey)?->label;
+
+        return is_string($label) && $label !== '' ? $label : 'This source';
+    }
+
+    protected function isHiddenFieldColumn(string $key): bool
+    {
+        $column = str_contains($key, '.') ? substr($key, (int) strrpos($key, '.') + 1) : $key;
+
+        return in_array($column, [
+            'password',
+            'remember_token',
+            'two_factor_secret',
+            'two_factor_recovery_codes',
+            'two_factor_confirmed_at',
+        ], true);
     }
 
     public function hasValidDataSourceSelection(): bool
@@ -2048,9 +2242,23 @@ class VisualDashboardCanvas extends Component implements HasActions, HasSchemas
 
     public function render()
     {
+        $bootGrid = $this->pendingGridItems !== null || ! $this->gridReady;
+        $items = $this->pendingGridItems;
+
+        if (! $this->gridReady) {
+            $items = $this->gridItems();
+            $this->canvasHasItems = $items !== [];
+            $this->gridReady = true;
+            $bootGrid = true;
+        }
+
+        $this->pendingGridItems = null;
+
         return view('visual-dashboards::livewire.visual-dashboard-canvas', array_merge([
             'dashboard' => $this->dashboard(),
-            'items' => $this->gridItems(),
+            'items' => $bootGrid ? ($items ?? []) : [],
+            'bootGrid' => $bootGrid,
+            'canvasHasItems' => $this->canvasHasItems,
             'columns' => (int) config('visual-dashboards.grid.columns', 12),
             'cellHeight' => (int) config('visual-dashboards.grid.cell_height', 80),
             'saveDebounceMs' => (int) config('visual-dashboards.grid.save_debounce_ms', 450),
@@ -2058,6 +2266,7 @@ class VisualDashboardCanvas extends Component implements HasActions, HasSchemas
             'selectedVisual' => $this->selectedVisual(),
             'previewPayload' => $this->livePreviewPayload(),
             'cachedTransformPreviewRowCount' => $this->cachedTransformPreviewRowCount,
+            'datasetPreview' => $this->cachedDatasetPreview,
         ], $this->dashboardFilterViewData(canEditFilters: true)));
     }
 
@@ -2119,8 +2328,17 @@ class VisualDashboardCanvas extends Component implements HasActions, HasSchemas
             $registry->configForKey($this->editSourceKey, $this->editSourceField ?: null),
         );
 
+        $referencedRelations = collect($this->fieldsReferencedInTransforms())
+            ->filter(fn (string $field): bool => str_contains($field, '.'))
+            ->map(fn (string $field): string => strstr($field, '.', true) ?: '')
+            ->filter()
+            ->unique()
+            ->values()
+            ->all();
+
         $joins = collect($this->relatedSourceOptions())
-            ->filter(fn (array $relation): bool => in_array($relation['name'], $this->editRelatedJoins, true))
+            ->filter(fn (array $relation): bool => in_array($relation['name'], $referencedRelations, true)
+                || in_array($relation['name'], $this->editRelatedJoins, true))
             ->map(function (array $relation): array {
                 $relationName = (string) $relation['name'];
                 $selectedFields = collect([$this->editSourceField, $this->editGroupBy, $this->editBreakdown])
@@ -2133,12 +2351,13 @@ class VisualDashboardCanvas extends Component implements HasActions, HasSchemas
 
                 return [
                     'relation' => $relationName,
-                    'alias' => $relationName,
+                    'alias' => $relation['alias'] ?? $relationName,
                     'type' => $relation['type'],
                     'related_model' => $relation['related_model'],
                     'related_table' => $relation['related_table'],
                     'foreign_key' => $relation['foreign_key'],
                     'local_key' => $relation['local_key'] ?? 'id',
+                    'steps' => $relation['steps'] ?? [],
                     'fields' => $selectedFields,
                 ];
             })
@@ -2192,10 +2411,16 @@ class VisualDashboardCanvas extends Component implements HasActions, HasSchemas
         );
 
         $config['aggregations'] = [[
-            'fn' => $this->editAggregation,
+            'fn' => $this->editAggregation === 'share_of_total' ? 'COUNT' : $this->editAggregation,
             'field' => $aggregationField !== '' ? $aggregationField : '*',
             'alias' => 'value',
         ]];
+
+        // "Share of total" keeps the measure intact but asks the engine to report
+        // each category as a percentage of the whole result set.
+        if ($this->editAggregation === 'share_of_total') {
+            $config['visual']['share_of_total'] = true;
+        }
 
         if ($visualType === 'radialbar') {
             $config['group_by'] = [];
@@ -2392,6 +2617,8 @@ class VisualDashboardCanvas extends Component implements HasActions, HasSchemas
         $this->editTransforms = $filters !== []
             ? $filters
             : [['type' => 'filter', 'field' => '', 'operator' => 'equals', 'value' => '']];
+        $this->editIncludeRowsOpen = $filters !== [];
+        $this->editSampleRowsOpen = false;
         $this->editRenames = $renames !== [] ? $renames : [];
         $this->editFieldFormats = $formats !== [] ? $formats : [];
         $this->editRemoveDuplicates = $removeDuplicates;
@@ -2401,6 +2628,8 @@ class VisualDashboardCanvas extends Component implements HasActions, HasSchemas
     protected function resetTransformState(): void
     {
         $this->editTransforms = [['type' => 'filter', 'field' => '', 'operator' => 'equals', 'value' => '']];
+        $this->editIncludeRowsOpen = false;
+        $this->editSampleRowsOpen = false;
         $this->editRenames = [];
         $this->editFieldFormats = [];
         $this->editRemoveDuplicates = false;
@@ -2519,6 +2748,11 @@ class VisualDashboardCanvas extends Component implements HasActions, HasSchemas
         }
 
         $config = $this->buildDataSourceConfig($visual->normalizedConfig());
+
+        if (in_array($visual->type, ['pie', 'donut'], true)) {
+            $config['visual']['share_of_total'] = $this->editShareOfTotal;
+            $config['visual']['other_bucket'] = $this->editOtherBucket;
+        }
 
         $visual->update(['config' => $config]);
         $this->refreshLayout();

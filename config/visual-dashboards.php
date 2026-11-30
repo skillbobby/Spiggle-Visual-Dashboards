@@ -62,6 +62,10 @@ return [
 
     'query' => [
         'max_rows' => 500,
+        'max_categories' => 40,
+        'label_length' => 80,
+        'sample_rows' => 20,
+        'sample_columns' => 8,
     ],
 
     'entities' => [

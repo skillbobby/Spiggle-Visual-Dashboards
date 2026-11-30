@@ -1,7 +1,7 @@
 @include('visual-dashboards::livewire.partials.layout-snap-script')
 @script
 <script>
-    Alpine.data('visualDashboardCanvas', ({ columns, cellHeight, saveDebounceMs, items, selectedVisualId = null }) => ({
+    Alpine.data('visualDashboardCanvas', ({ columns, cellHeight, saveDebounceMs, items = null, selectedVisualId = null }) => ({
         columns,
         cellHeight,
         saveDebounceMs,
@@ -17,7 +17,21 @@
         _endResize: null,
 
         init() {
-            this.items = this.resolveItems(this.items);
+            const embedded = this.$el.querySelector('[data-vd-initial-items]');
+
+            if (embedded) {
+                try {
+                    const parsed = JSON.parse(embedded.textContent || '[]');
+
+                    if (Array.isArray(parsed)) {
+                        items = parsed;
+                    }
+                } catch (error) {
+                    items = [];
+                }
+            }
+
+            this.items = this.resolveItems(Array.isArray(items) ? items : this.items);
             this._onDrag = (event) => this.onDrag(event);
             this._endDrag = () => this.endDrag();
             this._onResize = (event) => this.onResize(event);

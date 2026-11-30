@@ -66,65 +66,16 @@ class ModelRelationshipIntrospector
                 continue;
             }
 
-            if ($return instanceof MorphTo
-                || $return instanceof MorphOne
-                || $return instanceof MorphMany
-                || $return instanceof MorphToMany
-            ) {
-                continue;
-            }
-
-            if (! ($return instanceof BelongsTo
-                || $return instanceof HasMany
-                || $return instanceof HasOne
-                || $return instanceof BelongsToMany)
-            ) {
+            if ($return instanceof MorphTo || ! self::isChartableRelation($return)) {
                 continue;
             }
 
             try {
-                $type = match (true) {
-                    $return instanceof BelongsTo => 'belongsTo',
-                    $return instanceof HasMany => 'hasMany',
-                    $return instanceof HasOne => 'hasOne',
-                    $return instanceof BelongsToMany => 'belongsToMany',
-                    default => class_basename($return),
-                };
+                $descriptor = self::describeRelation($instance, $name, $return);
 
-                $related = $return->getRelated();
-                $relatedClass = $related::class;
-                $relatedTable = $related->getTable();
-
-                $fields = self::columnsForTable($relatedTable);
-                $localKey = match (true) {
-                    $return instanceof BelongsTo => $return->getForeignKeyName(),
-                    $return instanceof HasMany, $return instanceof HasOne => $return->getLocalKeyName(),
-                    $return instanceof BelongsToMany => $instance->getKeyName(),
-                    default => 'id',
-                };
-
-                $foreignKey = match (true) {
-                    $return instanceof BelongsTo => $return->getForeignKeyName(),
-                    $return instanceof HasMany, $return instanceof HasOne => $return->getForeignKeyName(),
-                    $return instanceof BelongsToMany => $return->getForeignPivotKeyName(),
-                    default => 'id',
-                };
-
-                $relations[] = [
-                    'name' => $name,
-                    'key' => $name,
-                    'type' => $type,
-                    'relation_type' => $type,
-                    'related_model' => $relatedClass,
-                    'related_label' => class_basename($relatedClass),
-                    'label' => class_basename($relatedClass),
-                    'related_table' => $relatedTable,
-                    'foreign_key' => $foreignKey,
-                    'local_key' => $localKey,
-                    'owner_key' => method_exists($return, 'getOwnerKeyName') ? $return->getOwnerKeyName() : 'id',
-                    'alias' => $name,
-                    'fields' => $fields,
-                ];
+                if ($descriptor !== null) {
+                    $relations[] = $descriptor;
+                }
             } catch (Throwable) {
                 continue;
             }
@@ -147,6 +98,42 @@ class ModelRelationshipIntrospector
         }
 
         return self::relationsForModel($modelClass);
+    }
+
+    /**
+     * Join instructions for one relation, including many-to-many and morph pivots.
+     *
+     * @return array{relation: string, table: string, alias: string, type: string, steps: list<array<string, mixed>>}|null
+     */
+    public static function joinFor(Model $model, string $relation): ?array
+    {
+        if (! method_exists($model, $relation)) {
+            return null;
+        }
+
+        try {
+            $instance = $model->{$relation}();
+        } catch (Throwable) {
+            return null;
+        }
+
+        if (! $instance instanceof Relation || $instance instanceof MorphTo || ! self::isChartableRelation($instance)) {
+            return null;
+        }
+
+        $descriptor = self::describeRelation($model, $relation, $instance);
+
+        if ($descriptor === null) {
+            return null;
+        }
+
+        return [
+            'relation' => $relation,
+            'table' => (string) $descriptor['related_table'],
+            'alias' => (string) $descriptor['alias'],
+            'type' => (string) $descriptor['type'],
+            'steps' => $descriptor['steps'],
+        ];
     }
 
     public static function modelClassForSourceKey(string $sourceKey): ?string
@@ -243,6 +230,167 @@ class ModelRelationshipIntrospector
             ->implode('\\');
 
         return $namespaceRoot.'\\'.$classPath;
+    }
+
+    protected static function isChartableRelation(Relation $relation): bool
+    {
+        return $relation instanceof BelongsTo
+            || $relation instanceof HasMany
+            || $relation instanceof HasOne
+            || $relation instanceof BelongsToMany
+            || $relation instanceof MorphMany
+            || $relation instanceof MorphOne
+            || $relation instanceof MorphToMany;
+    }
+
+    /**
+     * @return array<string, mixed>|null
+     */
+    protected static function describeRelation(Model $parent, string $name, Relation $relation): ?array
+    {
+        $related = $relation->getRelated();
+        $relatedTable = $related->getTable();
+        $alias = $name === $parent->getTable() ? $name.'__related' : $name;
+        $steps = self::stepsFor($parent, $relation, $alias);
+
+        if ($steps === []) {
+            return null;
+        }
+
+        $type = match (true) {
+            $relation instanceof MorphToMany => 'morphToMany',
+            $relation instanceof BelongsToMany => 'belongsToMany',
+            $relation instanceof MorphMany => 'morphMany',
+            $relation instanceof MorphOne => 'morphOne',
+            $relation instanceof BelongsTo => 'belongsTo',
+            $relation instanceof HasMany => 'hasMany',
+            $relation instanceof HasOne => 'hasOne',
+            default => 'relation',
+        };
+
+        $relatedClass = $related::class;
+
+        return [
+            'name' => $name,
+            'key' => $name,
+            'type' => $type,
+            'relation_type' => $type,
+            'related_model' => $relatedClass,
+            'related_label' => class_basename($relatedClass),
+            'label' => class_basename($relatedClass),
+            'related_table' => $relatedTable,
+            'foreign_key' => (string) ($steps[0]['foreign_key'] ?? ''),
+            'local_key' => (string) ($steps[0]['local_key'] ?? $parent->getKeyName()),
+            'owner_key' => (string) ($steps[0]['owner_key'] ?? 'id'),
+            'alias' => $alias,
+            'steps' => $steps,
+            'fields' => self::columnsForTable($relatedTable),
+        ];
+    }
+
+    /**
+     * @return list<array<string, mixed>>
+     */
+    protected static function stepsFor(Model $parent, Relation $relation, string $alias): array
+    {
+        $parentTable = $parent->getTable();
+
+        if ($relation instanceof BelongsTo) {
+            $foreign = self::columnOnly($relation->getForeignKeyName());
+            $owner = self::columnOnly($relation->getOwnerKeyName());
+
+            return [[
+                'table' => $relation->getRelated()->getTable(),
+                'alias' => $alias,
+                'local_key' => $foreign,
+                'foreign_key' => $foreign,
+                'owner_key' => $owner,
+                'on' => [[
+                    'left' => $parentTable.'.'.$foreign,
+                    'right' => $alias.'.'.$owner,
+                ]],
+                'wheres' => [],
+            ]];
+        }
+
+        if ($relation instanceof MorphOne || $relation instanceof MorphMany || $relation instanceof HasOne || $relation instanceof HasMany) {
+            $foreign = self::columnOnly($relation->getForeignKeyName());
+            $local = self::columnOnly($relation->getLocalKeyName());
+            $wheres = [];
+
+            if ($relation instanceof MorphOne || $relation instanceof MorphMany) {
+                $wheres[] = [
+                    'column' => $alias.'.'.$relation->getMorphType(),
+                    'value' => $parent->getMorphClass(),
+                ];
+            }
+
+            return [[
+                'table' => $relation->getRelated()->getTable(),
+                'alias' => $alias,
+                'local_key' => $local,
+                'foreign_key' => $foreign,
+                'owner_key' => $local,
+                'on' => [[
+                    'left' => $parentTable.'.'.$local,
+                    'right' => $alias.'.'.$foreign,
+                ]],
+                'wheres' => $wheres,
+            ]];
+        }
+
+        if ($relation instanceof BelongsToMany) {
+            $pivotAlias = $alias.'__pivot';
+            $wheres = [];
+
+            if ($relation instanceof MorphToMany) {
+                $wheres[] = [
+                    'column' => $pivotAlias.'.'.$relation->getMorphType(),
+                    'value' => $parent->getMorphClass(),
+                ];
+            }
+
+            $parentKey = self::columnOnly($relation->getParentKeyName());
+            $foreignPivot = self::columnOnly($relation->getForeignPivotKeyName());
+            $relatedPivot = self::columnOnly($relation->getRelatedPivotKeyName());
+            $relatedKey = self::columnOnly($relation->getRelatedKeyName());
+
+            return [
+                [
+                    'table' => $relation->getTable(),
+                    'alias' => $pivotAlias,
+                    'local_key' => $parentKey,
+                    'foreign_key' => $foreignPivot,
+                    'owner_key' => $parentKey,
+                    'on' => [[
+                        'left' => $parentTable.'.'.$parentKey,
+                        'right' => $pivotAlias.'.'.$foreignPivot,
+                    ]],
+                    'wheres' => $wheres,
+                ],
+                [
+                    'table' => $relation->getRelated()->getTable(),
+                    'alias' => $alias,
+                    'local_key' => $relatedPivot,
+                    'foreign_key' => $relatedPivot,
+                    'owner_key' => $relatedKey,
+                    'on' => [[
+                        'left' => $pivotAlias.'.'.$relatedPivot,
+                        'right' => $alias.'.'.$relatedKey,
+                    ]],
+                    'wheres' => [],
+                ],
+            ];
+        }
+
+        return [];
+    }
+
+    protected static function columnOnly(string $column): string
+    {
+        $parts = explode('.', $column);
+
+        return (string) end($parts);
     }
 
     /**

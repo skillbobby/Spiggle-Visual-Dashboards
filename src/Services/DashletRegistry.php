@@ -197,6 +197,8 @@ class DashletRegistry
             ], $statConfig));
             $enriched['details'] = $this->supportingDetails($engine, $statQueryConfig, $visual);
             $enriched['kpi']['value_suffix'] = (string) data_get($visual, 'kpi.value_suffix', '');
+            $enriched['sql'] = $chart['sql'] ?? null;
+            $enriched['warnings'] = $chart['warnings'] ?? [];
 
             return $this->payloadCache[$cacheKey] = $enriched;
         }
@@ -206,6 +208,8 @@ class DashletRegistry
             $tablePayload = $engine->tablePayloadFromConfig($queryConfig, $limit);
             $payload['rows'] = $tablePayload['rows'];
             $payload['columns'] = $tablePayload['columns'];
+            $payload['sql'] = $tablePayload['sql'] ?? null;
+            $payload['warnings'] = $tablePayload['warnings'] ?? [];
 
             return $this->payloadCache[$cacheKey] = $payload;
         }
@@ -213,6 +217,8 @@ class DashletRegistry
         $payload['chart'] = $engine->chartFromConfig($dashlet->type, $queryConfig);
         $payload['center'] = $payload['chart']['center'] ?? null;
         $payload['summary'] = $payload['chart']['summary'] ?? null;
+        $payload['sql'] = $payload['chart']['sql'] ?? null;
+        $payload['warnings'] = $payload['chart']['warnings'] ?? [];
 
         return $this->payloadCache[$cacheKey] = $payload;
     }

@@ -106,7 +106,7 @@ class ChartableModelScanner
                 $checkedCategories++;
                 $distinct = $this->distinctCount($model, $column);
 
-                if ($distinct >= 2 && $distinct <= 12 && $distinct < $count) {
+                if ($distinct >= 2 && $distinct <= 24 && $distinct < $count) {
                     $categories[] = [
                         'field' => $column,
                         'distinct' => $distinct,
@@ -225,7 +225,7 @@ class ChartableModelScanner
                 ->whereNotNull($column)
                 ->where($column, '!=', '')
                 ->distinct()
-                ->limit(13)
+                ->limit(25)
                 ->pluck($column)
                 ->map(static function (mixed $value): string {
                     if ($value instanceof BackedEnum) {
@@ -264,7 +264,7 @@ class ChartableModelScanner
 
             $distinct = $this->distinctCount($model, $foreignKey);
 
-            if ($distinct < 2 || $distinct > 12 || $distinct >= $count) {
+            if ($distinct < 2 || $distinct > 24 || $distinct >= $count) {
                 continue;
             }
 

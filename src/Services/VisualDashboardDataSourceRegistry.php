@@ -44,6 +44,11 @@ class VisualDashboardDataSourceRegistry
     protected array $descriptorCache = [];
 
     /**
+     * @var array<string, array<string, string>>
+     */
+    protected array $tableColumnCache = [];
+
+    /**
      * @return list<string>
      */
     public function groupNames(): array
@@ -439,24 +444,6 @@ class VisualDashboardDataSourceRegistry
      */
     protected function discoverDatabaseTables(): array
     {
-        $allowlist = config('visual-dashboards.discovery.tables');
-
-        if ($allowlist === null) {
-            $allowlist = config('visual-dashboards.entities.tables', ['users']);
-        }
-
-        $tables = collect($allowlist);
-
-        foreach ($this->modelClassMap() as $class => $label) {
-            try {
-                /** @var Model $instance */
-                $instance = app($class);
-                $tables->push($instance->getTable());
-            } catch (Throwable) {
-                continue;
-            }
-        }
-
         $exclude = config('visual-dashboards.discovery.exclude_tables', [
             'migrations',
             'password_reset_tokens',
@@ -468,11 +455,15 @@ class VisualDashboardDataSourceRegistry
             'cache_locks',
             'sessions',
         ]);
-
+        $exclude = is_array($exclude) ? $exclude : [];
         $descriptors = [];
 
-        foreach ($tables->unique()->filter()->values() as $table) {
-            if (! is_string($table) || in_array($table, $exclude, true) || ! Schema::hasTable($table)) {
+        foreach ($this->discoveredTableNames() as $table) {
+            if (! is_string($table) || ! preg_match('/^[A-Za-z_][A-Za-z0-9_]*$/', $table) || in_array($table, $exclude, true)) {
+                continue;
+            }
+
+            if (! Schema::hasTable($table)) {
                 continue;
             }
 
@@ -481,12 +472,43 @@ class VisualDashboardDataSourceRegistry
                 label: Str::headline(str_replace('_', ' ', $table)),
                 group: 'Tables',
                 kind: 'table',
-                fields: $this->columnsForTable($table),
+                fields: [],
                 meta: ['table' => $table],
             );
         }
 
         return $descriptors;
+    }
+
+    /**
+     * Every application table, unless discovery.tables is an explicit allowlist.
+     *
+     * @return list<string>
+     */
+    protected function discoveredTableNames(): array
+    {
+        $configured = config('visual-dashboards.discovery.tables');
+
+        if (is_array($configured)) {
+            return array_values(array_filter($configured, 'is_string'));
+        }
+
+        try {
+            return collect(Schema::getTables())
+                ->map(function (mixed $table): string {
+                    if (is_string($table)) {
+                        return $table;
+                    }
+
+                    return is_array($table) ? (string) ($table['name'] ?? '') : '';
+                })
+                ->filter()
+                ->unique()
+                ->values()
+                ->all();
+        } catch (Throwable) {
+            return [];
+        }
     }
 
     /**
@@ -497,7 +519,9 @@ class VisualDashboardDataSourceRegistry
         return match ($descriptor->kind) {
             'form' => $this->fieldsForForm((int) ($descriptor->meta['form_id'] ?? 0)),
             'registered' => $this->fieldsForRegisteredSource($descriptor),
-            default => $descriptor->fields,
+            default => $descriptor->fields !== []
+                ? $descriptor->fields
+                : $this->columnsForTable((string) ($descriptor->meta['table'] ?? '')),
         };
     }
 
@@ -546,7 +570,11 @@ class VisualDashboardDataSourceRegistry
      */
     protected function columnsForTable(string $table): array
     {
-        if (! Schema::hasTable($table)) {
+        if (isset($this->tableColumnCache[$table])) {
+            return $this->tableColumnCache[$table];
+        }
+
+        if ($table === '' || ! Schema::hasTable($table)) {
             return [];
         }
 
@@ -556,7 +584,7 @@ class VisualDashboardDataSourceRegistry
             $columns[$column] = Str::headline(str_replace('_', ' ', $column));
         }
 
-        return $columns;
+        return $this->tableColumnCache[$table] = $columns;
     }
 
     protected function classFromPath(string $path, string $baseDir, string $relativeBase): ?string
