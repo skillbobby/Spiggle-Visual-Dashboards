@@ -10,6 +10,7 @@ use Illuminate\Support\Facades\Schema;
 use Illuminate\Support\Str;
 use Spiggle\VisualDashboards\Support\ModelRelationshipIntrospector;
 use Spiggle\VisualDashboards\Support\QueryConfig;
+use Throwable;
 use Spiggle\VisualDashboards\Support\QueryFilterApplier;
 
 class DatabaseTableDataSource extends BaseDataSource
@@ -257,28 +258,86 @@ class DatabaseTableDataSource extends BaseDataSource
      */
     public static function allowedTables(): array
     {
-        $allowlist = config('visual-dashboards.discovery.tables');
+        $exclude = config('visual-dashboards.discovery.exclude_tables', [
+            'migrations',
+            'password_reset_tokens',
+            'personal_access_tokens',
+            'failed_jobs',
+            'jobs',
+            'job_batches',
+            'cache',
+            'cache_locks',
+            'sessions',
+        ]);
 
-        if ($allowlist === null) {
-            $allowlist = config('visual-dashboards.entities.tables', []);
+        $exclude = is_array($exclude) ? $exclude : [];
+
+        // discovery.tables is the only explicit allow-list. When it is null the
+        // registry discovers every application table, so do the same here --
+        // falling back to entities.tables silently hid every other table from
+        // the form dropdown.
+        $configured = config('visual-dashboards.discovery.tables');
+
+        if (! is_array($configured)) {
+            return self::discoverAllTables();
         }
 
-        if (! is_array($allowlist)) {
-            return [];
-        }
+        $known = self::discoverAllTables();
 
-        return array_values(array_filter(array_map(
+        $allowed = array_values(array_filter(array_map(
             static function (mixed $table): ?string {
                 $name = (string) $table;
 
-                if ($name === '' || ! preg_match('/^[A-Za-z0-9_]+$/', $name) || ! Schema::hasTable($name)) {
+                if ($name === '' || ! preg_match('/^[A-Za-z0-9_]+$/', $name)) {
                     return null;
                 }
 
                 return $name;
             },
-            $allowlist
+            $configured
         )));
+
+        return array_values(array_filter($allowed, static function (string $table) use ($known, $exclude): bool {
+            if (! in_array($table, $known, true)) {
+                return false;
+            }
+
+            return ! in_array($table, $exclude, true);
+        }));
+    }
+
+    /**
+     * Every table in the current schema, excluding known infrastructure tables.
+     *
+     * @return list<string>
+     */
+    protected static function discoverAllTables(): array
+    {
+        $exclude = config('visual-dashboards.discovery.exclude_tables', [
+            'migrations',
+            'password_reset_tokens',
+            'personal_access_tokens',
+            'failed_jobs',
+            'jobs',
+            'job_batches',
+            'cache',
+            'cache_locks',
+            'sessions',
+        ]);
+
+        try {
+            return collect(Schema::getTables())
+                ->map(fn (mixed $table): string => is_string($table)
+                    ? $table
+                    : (is_array($table) ? (string) ($table['name'] ?? '') : ''))
+                ->filter()
+                ->unique()
+                ->reject(fn (string $table): bool => is_array($exclude) && in_array($table, $exclude, true))
+                ->values()
+                ->all();
+        } catch (Throwable) {
+            return [];
+        }
     }
 
     /**

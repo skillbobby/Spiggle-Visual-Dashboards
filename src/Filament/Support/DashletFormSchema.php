@@ -18,6 +18,7 @@ use Filament\Schemas\Components\Utilities\Get;
 use Filament\Schemas\Components\Utilities\Set;
 use Filament\Schemas\Components\Wizard\Step;
 use Illuminate\Support\HtmlString;
+use Illuminate\Support\Str;
 use Spiggle\FormBuilder\Models\Form;
 use Spiggle\VisualDashboards\DataSources\DatabaseTableDataSource;
 use Spiggle\VisualDashboards\DataSources\FormAuditLogDataSource;
@@ -28,6 +29,7 @@ use Spiggle\VisualDashboards\Support\ChartVariantCatalog;
 use Spiggle\VisualDashboards\Support\DashletAccess;
 use Spiggle\VisualDashboards\Support\DashletTypes;
 use Spiggle\VisualDashboards\Support\FeatureCatalog;
+use Spiggle\VisualDashboards\Support\ModelRelationshipIntrospector;
 use Spiggle\VisualDashboards\Support\QueryConfig;
 use Spiggle\VisualDashboards\Support\ValueFormatter;
 use Spiggle\VisualDashboards\Support\VisualTypes;
@@ -654,26 +656,67 @@ class DashletFormSchema
      */
     protected static function joinFields(int $debounce = 300): array
     {
+        $relationSpec = fn (Get $get): ?array => ModelRelationshipIntrospector::joinSpecForSourceKey(
+            (string) ($get('data_source') ?? ''),
+            (string) ($get('join.target') ?? '')
+        );
+
         return [
             Select::make('join.target')
                 ->label('Link to')
                 ->placeholder('None')
                 ->native(false)
                 ->options(fn (Get $get): array => self::joinOptions((string) $get('data_source')))
-                ->live(debounce: $debounce),
+                ->live(debounce: $debounce)
+                ->afterStateUpdated(fn (Set $set) => $set([
+                    'join.local_key' => null,
+                    'join.foreign_key' => null,
+                ])),
             Select::make('join.local_key')
-                ->label('Local key')
+                ->label('On this data')
                 ->native(false)
-                ->options(['user_id' => 'user_id'])
-                ->default('user_id')
+                ->options(fn (Get $get): array => self::joinKeyOptions((string) ($get('data_source') ?? ''), (string) ($get('join.target') ?? ''), true))
+                ->default(fn (Get $get): ?string => $relationSpec($get)['local_key'] ?? null)
                 ->visible(fn (Get $get): bool => filled($get('join.target'))),
             Select::make('join.foreign_key')
-                ->label('Foreign key')
+                ->label('On the related data')
                 ->native(false)
-                ->options(['id' => 'id'])
-                ->default('id')
+                ->options(fn (Get $get): array => self::joinKeyOptions((string) ($get('data_source') ?? ''), (string) ($get('join.target') ?? ''), false))
+                ->default(fn (Get $get): ?string => $relationSpec($get)['owner_key'] ?? null)
                 ->visible(fn (Get $get): bool => filled($get('join.target'))),
         ];
+    }
+
+    /**
+     * Column choices for one side of the selected relation, taken from the real
+     * relationship rather than hard-coded user_id/id.
+     */
+    protected static function joinKeyOptions(string $sourceKey, string $relation, bool $isLocal): array
+    {
+        if ($relation === '') {
+            return [];
+        }
+
+        $spec = ModelRelationshipIntrospector::joinSpecForSourceKey($sourceKey, $relation);
+
+        $labels = fn (array $keys): array => array_combine(
+            array_values($keys),
+            array_map(fn (string $key): string => Str::headline(str_replace('_', ' ', $key)), array_values($keys))
+        );
+
+        if ($isLocal) {
+            if ($spec !== null && $spec['local_key'] !== '') {
+                return $labels([$spec['local_key']]);
+            }
+
+            return $labels(['id']);
+        }
+
+        if ($spec !== null && $spec['owner_key'] !== '') {
+            return $labels([$spec['owner_key']]);
+        }
+
+        return $labels(['id']);
     }
 
     /**
@@ -868,6 +911,20 @@ class DashletFormSchema
     {
         if ($sourceKey === '') {
             return [];
+        }
+
+        // Prefer real Eloquent relations when the source resolves to a model, so
+        // the UI offers a relation such as department instead of a bare id.
+        $relations = ModelRelationshipIntrospector::relationsForSourceKey($sourceKey);
+
+        if ($relations !== []) {
+            $options = [];
+
+            foreach ($relations as $relation) {
+                $options[(string) ($relation['name'] ?? '')] = (string) ($relation['label'] ?? $relation['name'] ?? '');
+            }
+
+            return $options;
         }
 
         try {

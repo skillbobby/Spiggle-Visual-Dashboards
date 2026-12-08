@@ -136,6 +136,42 @@ class ModelRelationshipIntrospector
         ];
     }
 
+    /**
+     * Resolve the keys needed to join to one specific relation.
+     *
+     * @return array{relation: string, table: string, alias: string, type: string, local_key: string, foreign_key: string, owner_key: string}|null
+     */
+    public static function joinSpecForSourceKey(string $sourceKey, string $relation): ?array
+    {
+        $modelClass = self::modelClassForSourceKey($sourceKey);
+
+        if ($modelClass === null) {
+            return null;
+        }
+
+        try {
+            $join = self::joinFor(app($modelClass), $relation);
+        } catch (Throwable) {
+            return null;
+        }
+
+        if ($join === null || ! isset($join['steps'][0])) {
+            return null;
+        }
+
+        $step = $join['steps'][0];
+
+        return [
+            'relation' => $relation,
+            'table' => $join['table'],
+            'alias' => $join['alias'],
+            'type' => $join['type'],
+            'local_key' => (string) ($step['local_key'] ?? ''),
+            'foreign_key' => (string) ($step['foreign_key'] ?? ''),
+            'owner_key' => (string) ($step['owner_key'] ?? 'id'),
+        ];
+    }
+
     public static function modelClassForSourceKey(string $sourceKey): ?string
     {
         if (str_starts_with($sourceKey, 'model:')) {

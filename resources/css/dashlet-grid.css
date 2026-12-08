@@ -558,30 +558,7 @@
     color: #0f172a;
 }
 
-.dashlet-hero-connect {
-    flex: 0 0 auto;
-    border: 1px solid #e2e8f0;
-    background: #fff;
-    color: #0f172a;
-    border-radius: 0.55rem;
-    padding: 0.55rem 0.95rem;
-    font-size: 0.875rem;
-    font-weight: 600;
-    cursor: pointer;
-    box-shadow: 0 1px 2px rgb(0 0 0 / 0.06);
-}
-
-.dashlet-hero-connect:hover {
-    background: #f8fafc;
-}
-
 .dark .dashlet-hero-hello {
-    color: #f8fafc;
-}
-
-.dark .dashlet-hero-connect {
-    background: rgb(39 39 42);
-    border-color: rgb(63 63 70);
     color: #f8fafc;
 }
 

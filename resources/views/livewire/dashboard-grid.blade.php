@@ -97,14 +97,6 @@
                                         <p class="dashlet-hero-date" x-text="item.payload.month_label"></p>
                                         <h2 class="dashlet-hero-hello" x-text="item.payload.greeting"></h2>
                                     </div>
-                                    @if ($presentationMode ?? false)
-                                        <button
-                                            type="button"
-                                            class="dashlet-hero-connect"
-                                            @mousedown.stop.prevent
-                                            @click="window.dispatchEvent(new CustomEvent('open-connect-service'))"
-                                        >+ Connect Service</button>
-                                    @endif
                                 </div>
                             </div>
                         </template>
